@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Synced Map Database</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-control-geocoder/dist/Control.Geocoder.css" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    
+    <style>
+        :root { --primary: #2563eb; --highlight: #eff6ff; --border: #e2e8f0; }
+        body { margin: 0; font-family: 'Inter', sans-serif; display: flex; height: 100vh; background: #f8fafc; overflow: hidden; }
+        
+        #sidebar {
+            width: 280px; background: white; border-right: 1px solid var(--border);
+            display: flex; flex-direction: column; padding: 16px; z-index: 1000;
+        }
+
+        h2 { font-size: 0.9rem; margin: 0 0 12px 0; color: #64748b; font-weight: 700; text-transform: uppercase; }
+
+        #location-list { flex-grow: 1; overflow-y: auto; margin-bottom: 12px; scroll-behavior: smooth; padding-right: 5px; }
+
+        /* Card Styling */
+        .location-item {
+            background: white; border: 1px solid var(--border); padding: 12px; 
+            margin-bottom: 8px; border-radius: 8px; cursor: pointer;
+            position: relative; transition: background 0.3s, border-color 0.3s;
+        }
+        
+        /* Active Highlight Class */
+        .location-item.active {
+            border-color: var(--primary);
+            background: var(--highlight);
+            box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.1);
+        }
+
+        .location-item input {
+            width: 70%; font-weight: 700; border: none; font-size: 0.85rem;
+            color: #1e293b; outline: none; background: transparent;
+        }
+
+        .location-item textarea {
+            width: 100%; border: none; color: #64748b; font-size: 0.75rem;
+            resize: none; outline: none; height: 30px; background: transparent;
+        }
+
+        .delete-btn {
+            position: absolute; top: 10px; right: 10px; 
+            background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca;
+            cursor: pointer; font-size: 10px; font-weight: 800; padding: 4px 6px; border-radius: 4px;
+        }
+
+        .controls { display: flex; flex-direction: column; gap: 8px; }
+        .btn {
+            padding: 12px; border-radius: 6px; font-size: 0.85rem; font-weight: 700;
+            cursor: pointer; border: none; transition: 0.2s; text-transform: uppercase;
+        }
+        .btn-add { background: var(--primary); color: white; }
+        .btn-export { background: #ffffff; color: #334155; border: 2px solid #e2e8f0; }
+
+        #map { flex-grow: 1; height: 100%; }
+    </style>
+</head>
+<body>
+
+<div id="sidebar">
+    <div class="sidebar-header">
+        <h2>Map Builder</h2>
+        <button class="btn btn-add" style="width:100%" onclick="addNewLocation()">Add New Pin</button>
+    </div>
+
+    <div id="location-list"></div>
+    
+    <div class="controls">
+        <button class="btn btn-export" onclick="downloadMap()">Export & Save Map</button>
+    </div>
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-control-geocoder/dist/Control.Geocoder.js"></script>
+
+<script>
+    // THE SELF-SAVING DATA
+    const hardcodedData = null; 
+
+    let locations = hardcodedData || [];
+    let map, markers = [];
+
+    function initMap() {
+        map = L.map('map', { zoomControl: false }).setView([20, 0], 2);
+        L.control.zoom({ position: 'topright' }).addTo(map);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OSM' }).addTo(map);
+
+        L.Control.geocoder({ position: 'topright', defaultMarkGeocode: false })
+            .on('markgeocode', function(e) { map.fitBounds(e.geocode.bbox); })
+            .addTo(map);
+
+        renderLocations();
+    }
+
+    function renderLocations() {
+        markers.forEach(m => map.removeLayer(m));
+        markers = [];
+        
+        const listContainer = document.getElementById('location-list');
+        listContainer.innerHTML = '';
+
+        locations.forEach((loc, index) => {
+            const marker = L.marker([loc.lat, loc.lng], { draggable: true }).addTo(map);
+            marker.bindPopup(`<b>${loc.title || 'New Pin'}</b><br>${loc.desc || ''}`);
+            
+            // MAP CLICK -> SIDEBAR SYNC
+            marker.on('click', () => {
+                highlightSidebarCard(index);
+            });
+
+            marker.on('dragend', (e) => {
+                const pos = e.target.getLatLng();
+                locations[index].lat = pos.lat;
+                locations[index].lng = pos.lng;
+            });
+
+            markers.push(marker);
+
+            const item = document.createElement('div');
+            item.className = 'location-item';
+            item.id = `card-${index}`;
+            
+            // SIDEBAR CLICK -> MAP SYNC
+            item.onclick = (e) => {
+                if(!['INPUT', 'TEXTAREA', 'BUTTON'].includes(e.target.tagName)) {
+                    focusOnLocation(index);
+                }
+            };
+
+            item.innerHTML = `
+                <button class="delete-btn" onclick="deleteLocation(event, ${index})">DELETE</button>
+                <input type="text" value="${loc.title}" oninput="updateData(${index}, 'title', this.value)" placeholder="Name">
+                <textarea oninput="updateData(${index}, 'desc', this.value)" placeholder="Notes...">${loc.desc}</textarea>
+            `;
+            listContainer.appendChild(item);
+        });
+    }
+
+    function highlightSidebarCard(index) {
+        // Remove active class from all
+        document.querySelectorAll('.location-item').forEach(el => el.classList.remove('active'));
+        
+        const card = document.getElementById(`card-${index}`);
+        if (card) {
+            card.classList.add('active');
+            // SCROLL SIDEBAR TO CARD
+            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    }
+
+    function focusOnLocation(index) {
+        const loc = locations[index];
+        if (loc && markers[index]) {
+            map.flyTo([loc.lat, loc.lng], 15, { animate: true, duration: 1 });
+            markers[index].openPopup();
+            highlightSidebarCard(index);
+        }
+    }
+
+    function updateData(i, field, val) {
+        locations[i][field] = val;
+        markers[i].getPopup().setContent(`<b>${locations[i].title || 'New Pin'}</b><br>${locations[i].desc || ''}`);
+    }
+
+    function addNewLocation() {
+        const center = map.getCenter();
+        locations.push({ title: "New Pin", desc: "", lat: center.lat, lng: center.lng });
+        renderLocations();
+        // Focus on the newest pin
+        focusOnLocation(locations.length - 1);
+    }
+
+    function deleteLocation(e, index) {
+        e.stopPropagation();
+        if(confirm("Delete this pin?")) {
+            locations.splice(index, 1);
+            renderLocations();
+        }
+    }
+
+    function downloadMap() {
+        const now = new Date();
+        const stamp = now.getFullYear() + "-" + (now.getMonth()+1) + "-" + now.getDate() + "_" + now.getHours() + "h" + now.getMinutes() + "m";
+        const filename = `map_database_${stamp}.html`;
+        const htmlDoc = document.documentElement.outerHTML;
+        const dataSnippet = `const hardcodedData = ${JSON.stringify(locations)};`;
+        const finalFileContent = htmlDoc.replace(/const hardcodedData = .*?;/, dataSnippet);
+        
+        const blob = new Blob([finalFileContent], { type: 'text/html' });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = filename;
+        link.click();
+    }
+
+    window.onload = initMap;
+</script>
+</body>
+</html>
